@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Café Inventory Tracker</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; padding: 20px; background: #f4f7f6; color: #333; }
+        .container { max-width: 900px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        h1, h2 { color: #2c3e50; }
+        .flex { display: flex; gap: 10px; margin-bottom: 20px; }
+        input, button { padding: 10px; border: 1px solid #ccc; border-radius: 4px; }
+        button { background: #3498db; color: white; cursor: pointer; border: none; }
+        button:hover { background: #2980b9; }
+        .btn-danger { background: #e74c3c; }
+        .btn-backup { background: #27ae60; margin-bottom: 20px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #ddd; }
+        .dashboard { margin-top: 40px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>☕ Café Inventory Tracker</h1>
+
+    <button class="btn-backup" onclick="downloadBackup()">📥 Download JSON Backup</button>
+
+    <div class="flex">
+        <input type="text" id="itemName" placeholder="Item Name (e.g., Espresso Beans)">
+        <input type="text" id="itemCategory" placeholder="Category (e.g., Coffee)">
+        <input type="number" id="itemQty" placeholder="Qty">
+        <button onclick="addItem()">Add Item</button>
+    </div>
+
+    <div class="flex">
+        <input type="text" id="searchInput" placeholder="Search items...">
+        <button onclick="fetchItems()">Search</button>
+    </div>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Category</th>
+                <th>Quantity</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody id="inventoryList"></tbody>
+    </table>
+
+    <div class="dashboard">
+        <h2>📊 Inventory Dashboard</h2>
+        <canvas id="inventoryChart" width="400" height="150"></canvas>
+    </div>
+</div>
+
+<script>
+    const API_URL = 'http://localhost:5000/api';
+    let chartInstance = null;
+
+    // READ & SEARCH
+    async function fetchItems() {
+        const search = document.getElementById('searchInput').value;
+        const res = await fetch(`${API_URL}/items?search=${search}`);
+        const data = await res.json();
+        
+        renderTable(data);
+        updateDashboard(data);
+    }
+
+    function renderTable(items) {
+        const tbody = document.getElementById('inventoryList');
+        tbody.innerHTML = '';
+        items.forEach(item => {
+            tbody.innerHTML += `
+                <tr>
+                    <td>${item.name}</td>
+                    <td>${item.category}</td>
+                    <td>${item.quantity}</td>
+                    <td>
+                        <button onclick="updateQty('${item._id}', ${item.quantity + 1})">+1</button>
+                        <button onclick="updateQty('${item._id}', ${item.quantity - 1})">-1</button>
+                        <button class="btn-danger" onclick="deleteItem('${item._id}')">Delete</button>
+                    </td>
+                </tr>
+            `;
+        });
+    }
+
+    // CREATE
+    async function addItem() {
+        const name = document.getElementById('itemName').value;
+        const category = document.getElementById('itemCategory').value;
+        const quantity = document.getElementById('itemQty').value;
+
+        if(!name || !quantity) return alert("Name and Quantity required");
+
+        await fetch(`${API_URL}/items`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, category, quantity })
+        });
+        fetchItems(); // Refresh data
+    }
+
+    // UPDATE
+    async function updateQty(id, newQty) {
+        if (newQty < 0) return;
+        await fetch(`${API_URL}/items/${id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ quantity: newQty })
+        });
+        fetchItems();
+    }
+
+    // DELETE
+    async function deleteItem(id) {
+        await fetch(`${API_URL}/items/${id}`, { method: 'DELETE' });
+        fetchItems();
+    }
+
+    // BACKUP
+    function downloadBackup() {
+        window.open(`${API_URL}/backup`, '_blank');
+    }
+
+    // DASHBOARD / DATA VISUALIZATION
+    function updateDashboard(items) {
+        const labels = items.map(item => item.name);
+        const quantities = items.map(item => item.quantity);
+
+        const ctx = document.getElementById('inventoryChart').getContext('2d');
+        
+        if(chartInstance) { chartInstance.destroy(); } // Clear old chart
+
+        chartInstance = new Chart(ctx, {
+            type: 'bar',
+            data: {
+                labels: labels,
+                datasets: [{
+                    label: 'Stock Quantity',
+                    data: quantities,
+                    backgroundColor: 'rgba(52, 152, 219, 0.6)',
+                    borderColor: 'rgba(41, 128, 185, 1)',
+                    borderWidth: 1
+                }]
+            },
+            options: { scales: { y: { beginAtZero: true } } }
+        });
+    }
+
+    // Load items on startup
+    fetchItems();
+</script>
+
+</body>
+</html>
