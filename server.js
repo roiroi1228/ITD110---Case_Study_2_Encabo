@@ -1,90 +1,129 @@
 const express = require('express');
-const mongoose = require('mongoose');
+const neo4j = require('neo4j-driver');
 const cors = require('cors');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
-// 1. Connect to MongoDB (Replace with your own MongoDB URI if using Atlas)
-mongoose.connect('mongodb://localhost:27017/cafe_inventory')
-  .then(() => console.log("MongoDB Connected"))
-  .catch(err => console.log(err));
+// 1. Connect to Neo4j Graph Database
+const driver = neo4j.driver(
+    'bolt://localhost:7687', 
+    neo4j.auth.basic('neo4j', 'ninjago14344')
+);
 
-// 2. Define the MongoDB Schema & Model
-const itemSchema = new mongoose.Schema({
-    name: { type: String, required: true },
-    category: { type: String, required: true },
-    quantity: { type: Number, required: true }
-});
-const Item = mongoose.model('Item', itemSchema);
+function formatNode(record) {
+    const itemProperties = record.get('i').properties;
+    // Map Neo4j's unique elementId to '_id' so the frontend doesn't break
+    itemProperties._id = record.get('id');
+    // Neo4j handles numbers as large integers; convert back to a standard JS number
+    if (itemProperties.quantity && neo4j.isInt(itemProperties.quantity)) {
+        itemProperties.quantity = itemProperties.quantity.toNumber();
+    }
+    return itemProperties;
+}
 
-// --- CRUD & SEARCH ENDPOINTS ---
+// --- CRUD & SEARCH ENDPOINTS WITH CYPHER ---
 
-// CREATE: Add a new item
+// CREATE: Add a new item node
 app.post('/api/items', async (req, res) => {
+    const session = driver.session();
     try {
-        const newItem = new Item(req.body);
-        await newItem.save();
-        res.status(201).json(newItem);
+        const { name, category, quantity } = req.body;
+        const result = await session.run(
+            `CREATE (i:Item {name: $name, category: $category, quantity: toInteger($quantity)}) 
+             RETURN i, elementId(i) as id`,
+            { name, category, quantity: parseInt(quantity) }
+        );
+        
+        const createdItem = formatNode(result.records[0]);
+        res.status(201).json(createdItem);
     } catch (err) {
         res.status(400).json({ error: err.message });
+    } finally {
+        await session.close();
     }
 });
 
-// READ & SEARCH: Get items (with optional search query)
+// READ & SEARCH: Get item nodes
 app.get('/api/items', async (req, res) => {
+    const session = driver.session();
     try {
-        const searchQuery = req.query.search;
-        let query = {};
+        const searchQuery = req.query.search || '';
+        let query = 'MATCH (i:Item) RETURN i, elementId(i) as id';
         
-        // If a search term exists, search by item name (case-insensitive)
+        // If searching, filter using case-insensitive string matching
         if (searchQuery) {
-            query.name = { $regex: searchQuery, $options: 'i' };
+            query = 'MATCH (i:Item) WHERE toLower(i.name) CONTAINS toLower($searchQuery) RETURN i, elementId(i) as id';
         }
-        
-        const items = await Item.find(query);
+
+        const result = await session.run(query, { searchQuery });
+        const items = result.records.map(record => formatNode(record));
         res.json(items);
     } catch (err) {
         res.status(500).json({ error: err.message });
+    } finally {
+        await session.close();
     }
 });
 
-// UPDATE: Modify an existing item's quantity
+// UPDATE: Modify an existing node's quantity property
 app.put('/api/items/:id', async (req, res) => {
+    const session = driver.session();
     try {
-        const updatedItem = await Item.findByIdAndUpdate(req.params.id, req.body, { new: true });
+        const { id } = req.params;
+        const { quantity } = req.body;
+        
+        const result = await session.run(
+            `MATCH (i:Item) WHERE elementId(i) = $id 
+             SET i.quantity = toInteger($quantity) 
+             RETURN i, elementId(i) as id`,
+            { id, quantity: parseInt(quantity) }
+        );
+        
+        const updatedItem = formatNode(result.records[0]);
         res.json(updatedItem);
     } catch (err) {
         res.status(400).json({ error: err.message });
+    } finally {
+        await session.close();
     }
 });
 
-// DELETE: Remove an item
+// DELETE: Remove an item node
 app.delete('/api/items/:id', async (req, res) => {
+    const session = driver.session();
     try {
-        await Item.findByIdAndDelete(req.params.id);
+        const { id } = req.params;
+        // DETACH DELETE removes the node and any graph relationships connected to it
+        await session.run('MATCH (i:Item) WHERE elementId(i) = $id DETACH DELETE i', { id });
         res.json({ message: "Item deleted successfully" });
     } catch (err) {
         res.status(500).json({ error: err.message });
+    } finally {
+        await session.close();
     }
 });
 
 // --- BACKUP FEATURE ---
 
-// BACKUP: Download all data as JSON
+// BACKUP: Download all graph data as JSON
 app.get('/api/backup', async (req, res) => {
+    const session = driver.session();
     try {
-        const items = await Item.find({});
-        // Set headers to trigger a file download in the browser
-        res.setHeader('Content-disposition', 'attachment; filename=inventory_backup.json');
+        const result = await session.run('MATCH (i:Item) RETURN i, elementId(i) as id');
+        const items = result.records.map(record => formatNode(record));
+        
+        res.setHeader('Content-disposition', 'attachment; filename=inventory_graph_backup.json');
         res.setHeader('Content-type', 'application/json');
         res.status(200).send(JSON.stringify(items, null, 2));
     } catch (err) {
         res.status(500).json({ error: err.message });
+    } finally {
+        await session.close();
     }
 });
 
 // Start the server
 const PORT = 5000;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+app.listen(PORT, () => console.log(`Server running on port ${PORT} using Neo4j`));
